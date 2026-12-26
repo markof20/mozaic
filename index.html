@@ -1,0 +1,93 @@
+<!DOCTYPE html><html lang="it"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#ffffff"><link rel="manifest" href="manifest.webmanifest"><title>Foto</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#fff;font-family:Roboto,system-ui,sans-serif}
+body{display:flex;flex-direction:column;height:100dvh}
+header{padding:10px 12px}
+#q{width:100%;box-sizing:border-box;border:0;border-radius:28px;background:#eef1f6;padding:14px 20px;font-size:16px;outline:0}
+canvas{flex:1;min-height:0;width:100%;touch-action:none;display:block}
+#view{position:fixed;inset:0;background:#000;display:none;width:100%;height:100%;object-fit:contain;z-index:1}
+#setup{z-index:2;position:fixed;inset:0;background:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+</style></head><body>
+<header><input id="q" type="search" placeholder="Cerca nelle tue foto" autocomplete="off" enterkeyhint="search"></header>
+<canvas id="c"></canvas><img id="view" alt="">
+<div id="setup"><b>Scegli le foto della galleria</b><span>Meglio almeno 150, varie per colori, chiare e scure.</span>
+<button id="stock" style="font-size:16px;padding:12px 24px;border:0;border-radius:28px;background:#eef1f6">Usa foto stock</button><span>oppure scegli le tue</span>
+<input id="files" type="file" accept="image/*" multiple><span id="st"></span></div>
+<script>
+const COLS=42,T=120,$=id=>document.getElementById(id),cv=$('c'),ctx=cv.getContext('2d');
+let tiles=[],rows=60,cells=[],target=null,s=0,ox=0,oy=0,W=0,H=0,queued=false;
+const db=new Promise((ok,no)=>{const r=indexedDB.open('foto',1);r.onupgradeneeded=()=>r.result.createObjectStore('t',{autoIncrement:true});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+async function store(mode,fn){const d=await db;return new Promise((ok,no)=>{const t=d.transaction('t',mode),r=fn(t.objectStore('t'));t.oncomplete=()=>ok(r&&r.result);t.onerror=()=>no(t.error)})}
+function square(img,size){const c=document.createElement('canvas');c.width=c.height=size;const m=Math.min(img.width,img.height);c.getContext('2d').drawImage(img,(img.width-m)/2,(img.height-m)/2,m,m,0,0,size,size);return c}
+function shrink(img,max){const k=Math.min(1,max/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c}
+function avg(c){const x=document.createElement('canvas');x.width=x.height=1;const g=x.getContext('2d');g.drawImage(c,0,0,1,1);return g.getImageData(0,0,1,1).data}
+async function load(){const blobs=await store('readonly',o=>o.getAll());tiles=[];for(const b of blobs){const i=await createImageBitmap(b);const c=square(i,T);tiles.push({c,a:avg(c),b})}
+ if(!tiles.length){$('setup').style.display='flex';return}$('setup').style.display='none';arrange();size();reset();draw()}
+$('files').onchange=async e=>{const f=[...e.target.files];await store('readwrite',o=>o.clear());let n=0;
+ for(const file of f){try{const i=await createImageBitmap(file);const b=await new Promise(r=>shrink(i,1000).toBlob(r,'image/jpeg',.85));i.close();await store('readwrite',o=>o.add(b))}catch(_){}
+ $('st').textContent=`${++n} / ${f.length}`}load()};
+$('stock').onclick=async()=>{$('stock').disabled=true;$('st').textContent='Scarico…';
+ try{const list=[];for(let p=1;p<=3;p++)list.push(...await (await fetch(`https://picsum.photos/v2/list?page=${p}&limit=100`)).json());
+  const got=[];let n=0;for(let i=0;i<list.length;i+=8){await Promise.all(list.slice(i,i+8).map(async x=>{try{const r=await fetch(`https://picsum.photos/id/${x.id}/600/800`);if(r.ok)got.push(await r.blob())}catch(_){}
+   $('st').textContent=`${++n} / ${list.length}`}))}
+  if(got.length<50)throw 0;await store('readwrite',o=>{o.clear();got.forEach(b=>o.add(b))});$('st').textContent='';await load()}
+ catch(_){$('st').textContent='Download non riuscito, riprova con una connessione migliore.'}$('stock').disabled=false};
+function arrange(){const n=COLS*rows,used=new Array(tiles.length).fill(0),old=cells,keep=new Set();
+ if(target&&old.length===n)for(let y=Math.max(0,Math.floor(-oy/s));y<rows&&oy+y*s<H;y++)for(let x=Math.max(0,Math.floor(-ox/s));x<COLS&&ox+x*s<W;x++)keep.add(y*COLS+x);
+ cells=[];
+ const order=tiles.map((_,i)=>i).sort(()=>Math.random()-.5);
+ for(let k=0;k<n;k++){if(!target){cells.push({t:order[k%order.length]});continue}
+  const r=target[k*4],g=target[k*4+1],b=target[k*4+2];let best=0,score=1e12;
+  if(keep.has(k)){used[old[k].t]++;cells.push({t:old[k].t,col:`rgb(${r},${g},${b})`});continue}
+  for(let i=0;i<tiles.length;i++){const a=tiles[i].a;let d=(a[0]-r)**2+(a[1]-g)**2+(a[2]-b)**2+used[i]*900;
+   if((k%COLS&&cells[k-1].t===i)||(k>=COLS&&cells[k-COLS].t===i))d+=1e7;if(d<score){score=d;best=i}}
+  used[best]++;cells.push({t:best,col:`rgb(${r},${g},${b})`})}}
+const maxS=()=>W/4,minS=()=>Math.min(W/COLS,H/rows);
+function size(){const d=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0)}
+function reset(){s=maxS();ox=(W-COLS*s)/2;oy=0;clamp()}
+function clamp(){s=Math.max(minS(),Math.min(maxS(),s));const gw=COLS*s,gh=rows*s;
+ ox=gw<=W?(W-gw)/2:Math.max(W-gw,Math.min(0,ox));oy=gh<=H?(H-gh)/2:Math.max(H-gh,Math.min(0,oy))}
+function draw(){if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);
+ const z=Math.log(maxS()/s)/Math.log(maxS()/minS()),alpha=.75*z*z,gap=s>24?2:0;
+ for(let y=Math.max(0,Math.floor(-oy/s));y<rows&&oy+y*s<H;y++)for(let x=Math.max(0,Math.floor(-ox/s));x<COLS&&ox+x*s<W;x++){
+  const c=cells[y*COLS+x],px=ox+x*s,py=oy+y*s,w=s-gap+(gap?0:.5);ctx.drawImage(tiles[c.t].c,px,py,w,w);
+  if(c.col&&alpha>.01){ctx.globalAlpha=alpha;ctx.fillStyle=c.col;ctx.fillRect(px,py,w,w);ctx.globalAlpha=1}}})}
+function zoom(f,x,y){const old=s;s=Math.max(minS(),Math.min(maxS(),s*f));ox=x-(x-ox)*s/old;oy=y-(y-oy)*s/old;clamp();draw()}
+const P=new Map();
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);P.set(e.pointerId,[e.offsetX,e.offsetY]);$('q').blur()};
+cv.onpointerup=cv.onpointercancel=e=>P.delete(e.pointerId);
+cv.onpointermove=e=>{if(!P.has(e.pointerId))return;const before=[...P.values()].map(p=>p.slice()),prev=P.get(e.pointerId).slice();P.set(e.pointerId,[e.offsetX,e.offsetY]);
+ const now=[...P.values()];if(now.length===1){oy+=e.offsetY-prev[1];clamp();draw()}
+ else{const dist=a=>Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);if(dist(before))zoom(dist(now)/dist(before),(now[0][0]+now[1][0])/2,(now[0][1]+now[1][1])/2)}};
+cv.onwheel=e=>zoom(e.deltaY>0?.9:1.1,e.offsetX,e.offsetY);
+async function find(name){for(const lang of ['it','en']){
+ const u=`https://${lang}.wikipedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrsearch=${encodeURIComponent(name)}&gsrlimit=1&prop=pageimages&piprop=thumbnail&pithumbsize=500`;
+ const j=await (await fetch(u)).json(),p=j.query&&Object.values(j.query.pages)[0];if(p&&p.thumbnail)return p.thumbnail.source}}
+async function make(name){const src=await find(name);if(!src)throw 0;const img=new Image();img.crossOrigin='anonymous';img.src=src;await img.decode();
+  const c=document.createElement('canvas');c.width=COLS;c.height=rows;const g=c.getContext('2d'),k=Math.max(COLS/img.width,rows/img.height);
+ g.drawImage(img,(COLS-img.width*k)/2,(rows-img.height*k)*.2,img.width*k,img.height*k);target=g.getImageData(0,0,COLS,rows).data}
+let last='',busy=false,rec=null;
+async function go(name){name=name.trim();if(!name||!tiles.length||busy||name.toLowerCase()===last)return;busy=true;
+ try{await make(name);arrange();draw();last=name.toLowerCase();navigator.vibrate&&navigator.vibrate(40)}
+ catch(_){navigator.vibrate&&navigator.vibrate([150,100,150])}busy=false}
+const TRIGGER=/(?:stai pensando|hai pensato) (?:a |ad |al |alla |all')(.+)/i;
+function listen(){const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R||rec)return;rec=new R();rec.lang='it-IT';rec.continuous=true;rec.interimResults=false;
+ rec.onresult=e=>{for(let i=e.resultIndex;i<e.results.length;i++){const m=e.results[i][0].transcript.match(TRIGGER);if(m&&e.results[i].isFinal)go(m[1].replace(/[?.!,]/g,'').split(' ').slice(0,4).join(' '))}};
+ let off=false;rec.onerror=e=>{off=e.error==='not-allowed'};rec.onend=()=>{if(off){rec=null;return}setTimeout(()=>{try{rec.start()}catch(_){}},300)};
+ try{rec.start()}catch(_){rec=null}}
+addEventListener('pointerdown',()=>{listen();navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{})});
+$('q').onkeydown=e=>{if(e.key!=='Enter')return;const n=$('q').value;$('q').value='';$('q').blur();go(n)};
+let down=null;
+cv.addEventListener('pointerdown',e=>down=P.size===1?[e.offsetX,e.offsetY]:null);
+cv.addEventListener('pointerup',e=>{if(!down||Math.hypot(e.offsetX-down[0],e.offsetY-down[1])>8)return;
+ const x=Math.floor((e.offsetX-ox)/s),y=Math.floor((e.offsetY-oy)/s),c=x>=0&&x<COLS&&cells[y*COLS+x];
+ if(c&&s>40){$('view').src=URL.createObjectURL(tiles[c.t].b);$('view').style.display='block';history.pushState(1,'')}});
+$('view').onclick=()=>history.back();
+addEventListener('popstate',()=>$('view').style.display='none');
+let hold;$('q').onpointerdown=()=>hold=setTimeout(()=>{$('q').blur();$('setup').style.display='flex'},2500);
+$('q').onpointerup=$('q').onpointercancel=()=>clearTimeout(hold);
+addEventListener('resize',()=>{if(!tiles.length)return;size();clamp();draw()});
+load();
+</script></body></html>
